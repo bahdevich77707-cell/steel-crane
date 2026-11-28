@@ -1,0 +1,1741 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steel Crane — 8-bit</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #111014;
+    --bezel: #2a2724;
+    --bezel-hi: #48433d;
+    --text: #bcbcbc;
+    --accent: #f8b800;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Courier New", monospace;
+    min-height: 100vh;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+    gap: 18px;
+  }
+  .tv {
+    position: relative;
+    padding: 34px 38px 52px;
+    background: linear-gradient(160deg, var(--bezel-hi), var(--bezel) 40%, #1a1816);
+    border-radius: 34px;
+    box-shadow:
+      0 0 0 3px #0a0908,
+      0 18px 40px rgba(0,0,0,.7),
+      inset 0 2px 0 rgba(255,255,255,.08);
+    max-width: 100%;
+  }
+  .screen-wrap {
+    position: relative;
+    width: 900px;
+    max-width: 100%;
+    aspect-ratio: 3 / 2;
+    border-radius: 26px;
+    overflow: hidden;
+    background: #000;
+    box-shadow: inset 0 0 0 4px #000, 0 0 0 2px #0a0908;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+  /* скан-линии и виньетка кинескопа */
+  .screen-wrap::before {
+    content: "";
+    position: absolute; inset: 0;
+    background: repeating-linear-gradient(to bottom,
+      rgba(0,0,0,0) 0px, rgba(0,0,0,0) 2px,
+      rgba(0,0,0,.22) 3px);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .screen-wrap::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse at center,
+      rgba(255,255,255,.04) 0%, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%);
+    pointer-events: none;
+    z-index: 3;
+  }
+  .brand {
+    position: absolute;
+    left: 50%; bottom: 16px;
+    transform: translateX(-50%);
+    font-size: 12px;
+    letter-spacing: 4px;
+    color: #8a8178;
+    font-weight: bold;
+  }
+  .led {
+    position: absolute;
+    right: 46px; bottom: 20px;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #e83800;
+    box-shadow: 0 0 6px #e83800;
+  }
+  .help {
+    font-size: 14px;
+    line-height: 1.6;
+    text-align: center;
+    max-width: 900px;
+  }
+  kbd {
+    display: inline-block;
+    padding: 1px 7px;
+    border: 1px solid #555;
+    border-bottom-width: 3px;
+    border-radius: 4px;
+    background: #222;
+    color: var(--accent);
+    font-family: inherit;
+  }
+</style>
+</head>
+<body>
+  <div class="tv">
+    <div class="screen-wrap">
+      <canvas id="screen" width="900" height="600"></canvas>
+    </div>
+    <div class="brand">STEEL&nbsp;CRANE&nbsp;8-BIT</div>
+    <div class="led"></div>
+  </div>
+  <div class="help">
+    <kbd>←</kbd> <kbd>→</kbd> — тележка влево / вправо &nbsp;&nbsp;
+    <kbd>↑</kbd> <kbd>↓</kbd> — поднять / опустить крюк &nbsp;&nbsp;
+    <kbd>Пробел</kbd> — зацепить / отпустить груз &nbsp;&nbsp;
+    <kbd>P</kbd> — пауза &nbsp;&nbsp; <kbd>Enter</kbd> — старт &nbsp;&nbsp; <kbd>Esc</kbd> — меню<br>
+    (стрелки дублируют <kbd>A</kbd><kbd>D</kbd><kbd>W</kbd><kbd>S</kbd>) &nbsp;
+    Опусти крюк на пачку так, чтобы петля замигала зелёным, и жми пробел.<br>
+    Над кузовом висит накладная: какой металл нужен и сколько осталось времени.
+    Клади пачки целиком в рамку, не выше неё и аккуратно — опусти до касания и только потом отпускай.
+  </div>
+
+<script>
+"use strict";
+/* =========================================================
+   STEEL CRANE — 8-битный симулятор крановщика (этапы 1–5)
+   Логическое разрешение 300x200, масштаб x3 => 900x600
+   ========================================================= */
+
+const W = 300, H = 200, SCALE = 3;
+
+const screen = document.getElementById("screen");
+const out = screen.getContext("2d");
+out.imageSmoothingEnabled = false;
+
+const buf = document.createElement("canvas");
+buf.width = W; buf.height = H;
+const g = buf.getContext("2d");
+
+/* ---------- Палитра (в духе 8-битной приставки) ---------- */
+const C = {
+  black:  "#000000",
+  white:  "#fcfcfc",
+  lgray:  "#bcbcbc",
+  gray:   "#7c7c7c",
+  dgray:  "#3c3c3c",
+  red:    "#d82800",
+  dred:   "#881400",
+  pink:   "#fc7460",
+  orange: "#e45c10",
+  yellow: "#f8b800",
+  lyellow:"#fce0a8",
+  skin:   "#fca044",
+  brown:  "#ac7c00",
+  dbrown: "#503000",
+  cyan:   "#3cbcfc",
+  blue:   "#0058f8",
+  dblue:  "#0000a8",
+  navy:   "#00004a",
+  green:  "#00a800",
+  dgreen: "#005800",
+};
+
+/* ---------- Базовые примитивы ---------- */
+function px(x, y, w, h, color) {
+  g.fillStyle = color;
+  g.fillRect(Math.round(x), Math.round(y), w, h);
+}
+
+// Спрайт из массива строк; символ -> цвет по карте, "." прозрачно
+function sprite(rows, x, y, map, flip = false) {
+  x = Math.round(x); y = Math.round(y);
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      const ch = row[flip ? row.length - 1 - c : c];
+      if (ch === "." || ch === " ") continue;
+      g.fillStyle = map[ch];
+      g.fillRect(x + c, y + r, 1, 1);
+    }
+  }
+}
+
+// Пиксельная линия (Брезенхэм)
+function line(x0, y0, x1, y1, color) {
+  x0 = Math.round(x0); y0 = Math.round(y0);
+  x1 = Math.round(x1); y1 = Math.round(y1);
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  g.fillStyle = color;
+  for (;;) {
+    g.fillRect(x0, y0, 1, 1);
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+
+function disc(cx, cy, r, color) {
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++)
+      if (dx * dx + dy * dy <= r * r + r * 0.6) px(cx + dx, cy + dy, 1, 1, color);
+}
+
+/* ---------- Пиксельный шрифт 3x5 ---------- */
+const FONT = {
+  A:"010101111101101", B:"110101110101110", C:"011100100100011", D:"110101101101110",
+  E:"111100110100111", F:"111100110100100", G:"011100101101011", H:"101101111101101",
+  I:"111010010010111", J:"001001001101010", K:"101101110101101", L:"100100100100111",
+  M:"101111111101101", N:"110101101101101", O:"010101101101010", P:"110101110100100",
+  Q:"010101101110011", R:"110101110101101", S:"011100010001110", T:"111010010010010",
+  U:"101101101101111", V:"101101101101010", W:"101101111111101", X:"101101010101101",
+  Y:"101101010010010", Z:"111001010100111",
+  "0":"111101101101111", "1":"010110010010111", "2":"110001010100111", "3":"110001010001110",
+  "4":"101101111001001", "5":"111100110001110", "6":"011100111101111", "7":"111001010010010",
+  "8":"111101111101111", "9":"111101111001110",
+  ":":"000010000010000", "-":"000000111000000", ".":"000000000000010", "!":"010010010000010",
+  "/":"001001010100100", " ":"000000000000000",
+  "$":"011110111011110", "+":"000010111010000", ">":"100010001010100", "<":"001010100010001",
+  "?":"111001010000010",
+  // кириллица
+  "Б":"111100110101110", "Л":"011101101101101", "Ь":"100100110101110", "И":"101101101111101",
+  "Й":"010101101101111101", "П":"111101101101101", "Я":"011101011101101", "Г":"111100100100100",
+};
+for (const [cyr, lat] of Object.entries({ А:"A", В:"B", Е:"E", К:"K", М:"M", Н:"H", О:"O", Р:"P", С:"C", Т:"T" })) {
+  FONT[cyr] = FONT[lat];
+}
+function text(str, x, y, color, size = 1) {
+  str = String(str).toUpperCase();
+  for (let i = 0; i < str.length; i++) {
+    const glyph = FONT[str[i]] || FONT[" "];
+    const top = glyph.length === 18 ? -1 : 0;     // надстрочный знак (краткая)
+    for (let b = 0; b < glyph.length; b++) {
+      if (glyph[b] === "1") {
+        px(x + (i * 4 + (b % 3)) * size, y + (Math.floor(b / 3) + top) * size, size, size, color);
+      }
+    }
+  }
+}
+function textWidth(str, size = 1) { return (str.length * 4 - 1) * size; }
+
+/* ---------- Крупный шрифт 5x7 для вывески ---------- */
+const FONT57 = {
+  "Б":["11111","10000","10000","11110","10001","10001","11110"],
+  "Е":["11111","10000","10000","11110","10000","10000","11111"],
+  "Л":["00111","01001","01001","01001","01001","01001","10001"],
+  "С":["01110","10001","10000","10000","10000","10001","01110"],
+  "Т":["11111","00100","00100","00100","00100","00100","00100"],
+  "А":["01110","10001","10001","11111","10001","10001","10001"],
+  "Ь":["10000","10000","10000","11110","10001","10001","11110"],
+  "И":["10001","10001","10011","10101","11001","10001","10001"],
+  "М":["10001","11011","10101","10101","10001","10001","10001"],
+  "П":["11111","10001","10001","10001","10001","10001","10001"],
+  "О":["01110","10001","10001","10001","10001","10001","01110"],
+  "Р":["11110","10001","10001","11110","10000","10000","10000"],
+};
+function bigText(str, x, y, color, shadow) {
+  for (let i = 0; i < str.length; i++) {
+    const rows = FONT57[str[i]];
+    if (!rows) continue;
+    for (let r = 0; r < 7; r++)
+      for (let c = 0; c < 5; c++)
+        if (rows[r][c] === "1") {
+          if (shadow) px(x + i * 6 + c + 1, y + r + 1, 1, 1, shadow);
+          px(x + i * 6 + c, y + r, 1, 1, color);
+        }
+  }
+}
+const bigTextWidth = (str) => str.length * 6 - 1;
+
+/* ---------- Геометрия сцены ---------- */
+const FLOOR_Y = 184;          // верх напольной балки
+const RUNWAY_Y = 24;          // верх подкрановой балки
+const RUNWAY_BOTTOM = RUNWAY_Y + 7;
+const COL_L = 4, COL_R = 289, COL_W = 7;
+
+const crane = {
+  x: 70,              // центр тележки
+  vx: 0,
+  minX: 30, maxX: 262,
+  accel: 260, maxSpeed: 70, friction: 320,
+  rope: 40,           // длина троса от низа балки до верха обоймы крюка
+  minRope: 22,
+  maxRope: FLOOR_Y - RUNWAY_BOTTOM - 13,
+  hoistSpeed: 45,
+  angle: 0, angVel: 0, // раскачивание крюка
+  moving: false, hoisting: 0,
+};
+const ROPE_DX = -5; // точка схода троса относительно центра тележки
+
+/* ---------- Управление ---------- */
+const keys = Object.create(null);
+const GAME_KEYS = new Set([
+  "ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Space",
+  "KeyA","KeyD","KeyW","KeyS",
+  "Enter","NumpadEnter","Escape","KeyP",
+]);
+const pressQueue = [];  // одиночные нажатия (без автоповтора)
+window.addEventListener("keydown", (e) => {
+  if (GAME_KEYS.has(e.code)) {
+    e.preventDefault();
+    keys[e.code] = true;
+    if (!e.repeat) pressQueue.push(e.code);
+  }
+}, { passive: false });
+window.addEventListener("keyup", (e) => {
+  if (GAME_KEYS.has(e.code)) { e.preventDefault(); keys[e.code] = false; }
+}, { passive: false });
+window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+
+const left  = () => keys.ArrowLeft  || keys.KeyA;
+const right = () => keys.ArrowRight || keys.KeyD;
+const up    = () => keys.ArrowUp    || keys.KeyW;
+const down  = () => keys.ArrowDown  || keys.KeyS;
+
+/* ---------- Пачки металла ---------- */
+const HOOK_H = 13;   // высота обоймы с крюком
+const SLING = 7;     // длина строп от зева крюка до верха пачки
+const GRAB_TOL_X = 7;
+
+const BUNDLE_TYPES = {
+  pipes:  { w: 28, h: 19, name: "PIPES"  },
+  beams:  { w: 46, h: 14, name: "BEAMS"  },
+  sheets: { w: 36, h: 15, name: "SHEETS" },
+  rebar:  { w: 32, h: 13, name: "REBAR"  },
+};
+const bundles = [];
+function addBundle(type, x, bottomY) {
+  const t = BUNDLE_TYPES[type];
+  const b = { type, x, y: bottomY - t.h, w: t.w, h: t.h, vy: 0, falling: false,
+              support: null,   // на чём лежит: "floor" | "bed" | "cab" | "static" | пачка
+              impact: 0,       // скорость при последнем приземлении
+              spawn: 0,        // мигание при появлении на складе
+              landSeq: 0 };    // порядок укладки (для заказа)
+  bundles.push(b);
+  return b;
+}
+// где на складе появляются новые пачки взамен отгруженных
+const HOME_X = { pipes: 22, beams: 60, rebar: 67, sheets: 114 };
+// стартовая раскладка штабелей
+function initStock() {
+  const p1 = addBundle("pipes", 22, FLOOR_Y);
+  addBundle("pipes", 22, p1.y);
+  const b1 = addBundle("beams", 60, FLOOR_Y);
+  const b2 = addBundle("beams", 60, b1.y);
+  addBundle("rebar", 67, b2.y);
+  const s1 = addBundle("sheets", 114, FLOOR_Y);
+  addBundle("sheets", 114, s1.y);
+}
+initStock();
+
+// Неподвижные твёрдые тела сцены
+const STATIC_SOLIDS = [
+  { x: 0, y: FLOOR_Y, w: W, h: 30, part: "floor" },  // пол
+  { x: COL_L, y: 0, w: COL_W, h: H },                // левая колонна
+  { x: COL_R, y: 0, w: COL_W, h: H },                // правая колонна
+  { x: 158, y: FLOOR_Y - 18, w: 12, h: 18 },         // бочка с огнём
+];
+
+/* ---------- Сложность и смена ---------- */
+// weights — вероятность моделей: пикап / бортовой / длинномер
+const DIFFICULTIES = [
+  { name: "EASY",   shift: 300, timeMul: 1.5,  fineMul: 0.5, payMul: 0.8, damping: 3.2, weights: [3, 2, 1],
+    desc: "LONG SHIFT. SLOW TRUCKS. SMALL FINES" },
+  { name: "NORMAL", shift: 240, timeMul: 1.15, fineMul: 1.0, payMul: 1.0, damping: 2.2, weights: [1, 1, 1],
+    desc: "STANDARD SHIFT" },
+  { name: "HARD",   shift: 210, timeMul: 0.85, fineMul: 1.5, payMul: 1.5, damping: 1.2, weights: [1, 2, 3],
+    desc: "TIGHT TIME. BIG FINES. PAY X1.5" },
+];
+function newStats() {
+  return { orders: 0, bundles: 0, damaged: 0, payouts: 0, bonuses: 0, fines: 0 };
+}
+const game = {
+  mode: "menu",            // menu | play | paused | over
+  diffIndex: 1, diff: DIFFICULTIES[1],
+  shiftLeft: 240, score: 0, money: 0, streak: 0,
+  stats: newStats(), grade: "", best: 0, newRecord: false, warned30: false, overAt: 0,
+};
+
+/* ---------- Грузовик и зона погрузки ---------- */
+const TRUCK_BED_TOP = FLOOR_Y - 16;
+const STACK_LIMIT = 40;               // допустимая высота груза над кузовом
+const SOFT_IMPACT = 90;               // макс. скорость касания для «аккуратно»
+const TRUCK_FRONT = COL_R - 4;        // куда упирается передний бампер на стоянке
+
+// Модели машин: длина кузова, сколько пачек в заказе, время на погрузку, цвета кабины
+const TRUCK_SPECS = [
+  { name: "PICKUP",  bed: 50, items: 2, time: 55, body: "#0058f8", hi: "#3cbcfc", dark: "#0000a8", axles: 1 },
+  { name: "FLATBED", bed: 66, items: 3, time: 75, body: "#d82800", hi: "#fc7460", dark: "#881400", axles: 2 },
+  { name: "LONG",    bed: 82, items: 4, time: 95, body: "#00a800", hi: "#58d854", dark: "#005800", axles: 3 },
+];
+const truckLen = (spec) => spec.bed + 33;              // кузов + кабина + капот
+const truckHome = (spec) => TRUCK_FRONT - truckLen(spec);
+
+const METAL_ORDER = ["beams", "pipes", "sheets", "rebar"];
+const STOCK = { pipes: 2, beams: 2, rebar: 1, sheets: 2 }; // сколько пачек каждого вида на складе
+
+// Влезет ли заказ в кузов: раскладываем пачки в 1–2 штабеля
+function orderFits(items, bed) {
+  const n = items.length;
+  for (let mask = 0; mask < (1 << n); mask++) {
+    const cols = [[], []];
+    items.forEach((t, i) => cols[(mask >> i) & 1].push(t));
+    let width = 0, ok = true;
+    for (const c of cols) {
+      if (!c.length) continue;
+      width += Math.max(...c.map(t => BUNDLE_TYPES[t].w));
+      if (c.reduce((s, t) => s + BUNDLE_TYPES[t].h, 0) > STACK_LIMIT) ok = false;
+    }
+    if (ok && width <= bed) return true;
+  }
+  return false;
+}
+function makeOrder(spec) {
+  for (let tries = 0; tries < 300; tries++) {
+    const used = { pipes: 0, beams: 0, rebar: 0, sheets: 0 };
+    const items = [];
+    let guard = 0;
+    while (items.length < spec.items && guard++ < 50) {
+      const t = METAL_ORDER[Math.floor(Math.random() * 4)];
+      if (used[t] < STOCK[t]) { used[t]++; items.push(t); }
+    }
+    if (items.length === spec.items && orderFits(items, spec.bed)) {
+      return items.sort((a, b) => METAL_ORDER.indexOf(a) - METAL_ORDER.indexOf(b));
+    }
+  }
+  return ["pipes", "rebar", "sheets", "pipes"].slice(0, spec.items);
+}
+function pickSpec(prev) {
+  const w = game.diff.weights;
+  const total = w.reduce((a, b) => a + b, 0);
+  for (let tries = 0; tries < 4; tries++) {
+    let r = Math.random() * total, i = 0;
+    while (r >= w[i]) { r -= w[i]; i++; }
+    const sp = TRUCK_SPECS[i];
+    if (sp !== prev || Math.random() < 0.4) return sp;   // реже одна и та же модель подряд
+  }
+  return TRUCK_SPECS[1];
+}
+
+// state: parked | ready | leaving | away | arriving
+const firstSpec = TRUCK_SPECS[1];
+const truckObj = {
+  spec: firstSpec, x: truckHome(firstSpec), vx: 0, state: "parked", timer: 0, cargo: [],
+  order: makeOrder(firstSpec), timeMax: firstSpec.time, timeLeft: firstSpec.time, lastTick: 0, failedNow: false,
+  shipped: 0, failed: 0, mistakes: 0,
+};
+
+function truckSolids() {
+  const x = truckObj.x, L = truckObj.spec.bed;
+  return [
+    { x, y: TRUCK_BED_TOP, w: L, h: 16, part: "bed" },            // кузов до пола
+    { x: x + L, y: FLOOR_Y - 41, w: 28, h: 41, part: "cab" },     // кабина + выхлопная труба
+    { x: x + L + 28, y: FLOOR_Y - 26, w: 5, h: 26, part: "cab" }, // капот
+  ];
+}
+
+// Груз на крюке: { b, dx, phase: "tighten" | "hang", left }
+let carry = null;
+
+function overlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+function solids(except) {
+  const list = STATIC_SOLIDS.concat(truckSolids());
+  for (const b of bundles) {
+    if (b === except || b.falling) continue;
+    if (carry && carry.b === b) continue;
+    list.push(b);
+  }
+  return list;
+}
+// Коробки, которые двигает кран: крюк и подвешенный груз
+function movingBoxes() {
+  const h = hookPos();
+  const boxes = [{ x: h.x - 4, y: h.y, w: 9, h: HOOK_H }];
+  if (carry && carry.phase === "hang") {
+    const b = carry.b;
+    boxes.push({ x: h.x + carry.dx - b.w / 2, y: h.y + HOOK_H + SLING, w: b.w, h: b.h });
+  }
+  return boxes;
+}
+function craneCollides() {
+  const sol = solids(null);
+  for (const m of movingBoxes())
+    for (const s of sol)
+      if (overlap(m, s)) return true;
+  return false;
+}
+// Ближайшая опора под пачкой: верх и что это за тело
+function supportOf(b, fromBottom) {
+  let top = Infinity, solid = null;
+  for (const s of solids(b)) {
+    if (b.x < s.x + s.w && b.x + b.w > s.x && s.y >= fromBottom - 0.5 && s.y < top) {
+      top = s.y; solid = s;
+    }
+  }
+  return { top, solid };
+}
+function supportTag(s) {
+  if (!s) return null;
+  if (bundles.includes(s)) return s;
+  return s.part || "static";
+}
+
+// Лежит ли пачка в грузовике (на кузове, на кабине или на другой пачке в кузове)
+function onTruck(b, depth = 0) {
+  const s = b.support;
+  if (s === "bed" || s === "cab") return true;
+  if (s && typeof s === "object" && depth < 10) return onTruck(s, depth + 1);
+  return false;
+}
+// Физическая ошибка укладки (null — уложена правильно)
+function placementIssue(b) {
+  if (b.support === "cab") return "ON THE CAB! MOVE IT TO THE BED";
+  if (b.x < truckObj.x - 0.5 || b.x + b.w > truckObj.x + truckObj.spec.bed + 0.5) return "OVERHANG! KEEP IT ON THE BED";
+  if (b.y < TRUCK_BED_TOP - STACK_LIMIT - 0.5) return "TOO HIGH! STACK LIMIT";
+  if (b.impact > SOFT_IMPACT) return "TOO HARD! LOWER IT, THEN RELEASE";
+  return null;
+}
+// Сколько пачек каждого вида ещё нужно по заказу (без учёта кузова)
+function orderCounts() {
+  const need = {};
+  for (const t of truckObj.order) need[t] = (need[t] || 0) + 1;
+  return need;
+}
+// Разбор кузова: что засчитано по заказу, что нет и почему
+function truckLoad() {
+  const good = [], bad = [], issues = new Map();
+  const left = orderCounts();
+  const loaded = bundles
+    .filter(b => !b.falling && !(carry && carry.b === b) && onTruck(b))
+    .sort((a, b) => a.landSeq - b.landSeq);   // кто лёг раньше, тот и засчитан
+  for (const b of loaded) {
+    let issue = placementIssue(b);
+    if (!issue) {
+      if (left[b.type] > 0) left[b.type]--;
+      else if (orderCounts()[b.type]) issue = "TOO MANY " + BUNDLE_TYPES[b.type].name + "! TAKE IT OFF";
+      else issue = "WRONG METAL! " + BUNDLE_TYPES[b.type].name + " NOT IN ORDER";
+    }
+    if (issue) { bad.push(b); issues.set(b, issue); } else good.push(b);
+  }
+  const remaining = Object.values(left).reduce((s, n) => s + n, 0);
+  return { good, bad, issues, left, complete: remaining === 0 && bad.length === 0 };
+}
+// Крюк и груз вне пространства над кузовом
+function bayClearOfCrane() {
+  const sp = truckObj.spec;
+  const region = { x: truckHome(sp) - 2, y: TRUCK_BED_TOP - STACK_LIMIT - 10, w: truckLen(sp) + 6, h: STACK_LIMIT + 26 };
+  return !movingBoxes().some(m => overlap(m, region));
+}
+// На месте стоянки нет брошенных пачек
+function bayClearOfBundles() {
+  const sp = truckObj.spec;
+  const region = { x: truckHome(sp), y: FLOOR_Y - 45, w: truckLen(sp), h: 45 };
+  return !bundles.some(b => overlap(b, region));
+}
+// стартовые пачки: запомнить, на чём каждая лежит
+for (const b of bundles) b.support = supportTag(supportOf(b, b.y + b.h).solid);
+function hasLoadOnTop(b) {
+  return bundles.some(o => o !== b && !o.falling &&
+    Math.abs(o.y + o.h - b.y) < 1 && o.x < b.x + b.w && o.x + o.w > b.x);
+}
+// Пачка, на петле которой сейчас стоит крюк
+function bundleUnderHook() {
+  if (carry) return null;
+  const h = hookPos();
+  const tip = h.y + HOOK_H;
+  for (const b of bundles) {
+    if (b.falling) continue;
+    if (Math.abs(tip - b.y) <= 2.5 && h.x > b.x && h.x < b.x + b.w) return b;
+  }
+  return null;
+}
+function canGrab(b) {
+  const h = hookPos();
+  return Math.abs(h.x - (b.x + b.w / 2)) <= GRAB_TOL_X && !hasLoadOnTop(b);
+}
+
+/* ---------- Сообщения, звук, эффекты ---------- */
+const message = { text: "", color: C.white, time: 0 };
+function say(text, color = C.white, time = 1.6) {
+  message.text = text; message.color = color; message.time = time;
+}
+
+let actx = null;
+function tone(f0, f1, dur, wave = "square", vol = 0.06, delay = 0) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = actx.currentTime + delay;
+    const o = actx.createOscillator(), gn = actx.createGain();
+    o.type = wave;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    gn.gain.setValueAtTime(vol, t);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(gn).connect(actx.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  } catch (e) { /* без звука — не страшно */ }
+}
+const sfx = {
+  grab()  { tone(330, 660, 0.06); tone(660, 990, 0.07, "square", 0.06, 0.07); },
+  fail()  { tone(180, 110, 0.18, "square", 0.05); },
+  release(){ tone(500, 250, 0.08, "square", 0.05); },
+  land(v) { tone(140, 40, 0.22, "triangle", Math.min(0.35, 0.1 + v / 600)); tone(90, 50, 0.12, "square", 0.04); },
+  good()  { tone(880, 880, 0.07, "square", 0.05); tone(1320, 1320, 0.1, "square", 0.05, 0.08); },
+  loaded(){ [523, 659, 784, 1046].forEach((f, i) => tone(f, f, 0.12, "square", 0.05, i * 0.11)); },
+  honk()  { tone(233, 233, 0.18, "square", 0.05); tone(294, 294, 0.18, "square", 0.04);
+            tone(233, 233, 0.25, "square", 0.05, 0.25); tone(294, 294, 0.25, "square", 0.04, 0.25); },
+  arrive(){ tone(392, 392, 0.08, "square", 0.04); tone(523, 523, 0.12, "square", 0.04, 0.09); },
+  tick()  { tone(1200, 1200, 0.03, "square", 0.04); },
+  cash()  { tone(988, 988, 0.06, "square", 0.05); tone(1319, 1319, 0.14, "square", 0.05, 0.06); },
+  fine()  { tone(220, 160, 0.12, "square", 0.05); tone(160, 110, 0.16, "square", 0.05, 0.1); },
+  start() { [262, 330, 392, 523, 392, 523].forEach((f, i) => tone(f, f, 0.1, "square", 0.05, i * 0.09)); },
+  over()  { [523, 392, 330, 262, 330, 392, 523].forEach((f, i) => tone(f, f, 0.14, "triangle", 0.12, i * 0.13)); },
+  move()  { tone(660, 660, 0.03, "square", 0.04); },
+  timeout(){ [392, 330, 262, 196].forEach((f, i) => tone(f, f * 0.97, 0.16, "square", 0.05, i * 0.15)); },
+};
+
+let shake = 0;
+const dust = [];
+function puff(x, y, n) {
+  for (let i = 0; i < n; i++) {
+    dust.push({ x: x + (Math.random() - 0.5) * 6, y, vx: (Math.random() - 0.5) * 50,
+                vy: -Math.random() * 25, life: 0.4 + Math.random() * 0.3 });
+  }
+}
+
+/* ---------- Действия игрока ---------- */
+function pressSpace() {
+  if (carry) {
+    // отпустить груз
+    const b = carry.b;
+    if (carry.phase === "hang") {
+      const h = hookPos();
+      b.x = Math.round(h.x + carry.dx - b.w / 2);
+      b.y = h.y + HOOK_H + SLING;
+      b.vy = 0;
+      b.falling = true;
+    }
+    carry = null;
+    sfx.release();
+    say("RELEASE", C.yellow, 0.8);
+    return;
+  }
+  const b = bundleUnderHook();
+  if (!b) { sfx.fail(); say("LOWER HOOK ONTO A LOOP", C.pink); return; }
+  if (hasLoadOnTop(b)) { sfx.fail(); say("BLOCKED - TAKE TOP ONE", C.pink); return; }
+  if (!canGrab(b)) { sfx.fail(); say("CENTER THE HOOK", C.pink); return; }
+  if (onTruck(b) && truckObj.state !== "parked" && truckObj.state !== "ready") {
+    sfx.fail(); say("TRUCK IS MOVING", C.pink); return;
+  }
+  const h = hookPos();
+  b.support = null;
+  b.spawn = 0;
+  carry = { b, dx: (b.x + b.w / 2) - h.x, phase: "tighten", left: SLING };
+  sfx.grab();
+  const T = truckObj;
+  if (T.state === "parked") {
+    const need = truckLoad().left[b.type] > 0;
+    say("HOOKED " + BUNDLE_TYPES[b.type].name + (need ? " - NEEDED" : " - NOT IN ORDER"), need ? C.green : C.pink);
+  } else {
+    say("HOOKED " + BUNDLE_TYPES[b.type].name, C.green);
+  }
+}
+
+/* ---------- Погрузка ---------- */
+let landCounter = 0;
+// Оценка пачки, которая только что легла
+function judgeLanding(b) {
+  if (!onTruck(b)) return;
+  if (truckObj.state !== "parked" && truckObj.state !== "ready") return;
+  const st = truckLoad();
+  const issue = st.issues.get(b);
+  if (issue) {
+    truckObj.mistakes++;
+    sfx.fail();
+    say(issue, C.red, 2.5);
+    if (issue.startsWith("WRONG METAL")) fine(10, b.x + b.w / 2, b.y - 10);
+  } else {
+    const total = truckObj.order.length;
+    const done = total - Object.values(st.left).reduce((s, n) => s + n, 0);
+    sfx.good();
+    say("GOOD! ORDER " + done + "/" + total, C.green, 1.6);
+  }
+}
+
+// Отправить машину: всё, что лежит в кузове, уезжает вместе с ней
+function dispatchTruck(failed) {
+  const T = truckObj;
+  T.state = "leaving";
+  T.vx = 0;
+  T.failedNow = failed;
+  T.cargo = bundles.filter(b => !b.falling && !(carry && carry.b === b) && onTruck(b));
+  if (!failed) payOrder(T.cargo);
+}
+
+function updateTruck(dt) {
+  const T = truckObj;
+  if (T.state === "parked" || T.state === "ready") {
+    const st = truckLoad();
+    if (T.state === "parked") {
+      if (st.complete) {
+        T.state = "ready"; T.timer = 0;
+        sfx.loaded(); say("ORDER COMPLETE!", C.yellow, 2.2);
+        return;
+      }
+      // время на погрузку идёт, пока заказ не собран
+      T.timeLeft -= dt;
+      const sec = Math.ceil(T.timeLeft);
+      if (sec <= 10 && sec > 0 && sec !== T.lastTick) { T.lastTick = sec; sfx.tick(); }
+      if (T.timeLeft <= 0) {
+        T.timeLeft = 0;
+        T.failed++;
+        game.streak = 0;
+        sfx.timeout();
+        say("TIME UP! ORDER FAILED", C.red, 2.5);
+        fine(100, T.x + T.spec.bed / 2, TRUCK_BED_TOP - 30, "ORDER FAILED");
+        dispatchTruck(true);
+      }
+      return;
+    }
+    if (!st.complete) { T.state = "parked"; return; }
+    if (bayClearOfCrane()) {
+      T.timer += dt;
+      if (T.timer > 1.0) { dispatchTruck(false); sfx.honk(); say("SHIPPING...", C.cyan, 2); }
+    } else {
+      T.timer = 0;
+      if (message.time <= 0) say("RAISE HOOK - TRUCK LEAVING", C.yellow, 1.2);
+    }
+  } else if (T.state === "leaving") {
+    T.vx = Math.min(110, T.vx + 70 * dt);
+    const dx = T.vx * dt;
+    T.x += dx;
+    for (const b of T.cargo) b.x += dx;
+    if (Math.random() < dt * 30) {
+      dust.push({ x: T.x + T.spec.bed, y: FLOOR_Y - 42, vx: -15 - Math.random() * 20, vy: -12 - Math.random() * 10,
+                  life: 0.6, smoke: true });
+    }
+    if (T.x > W + 6) {
+      for (const b of T.cargo) {
+        const i = bundles.indexOf(b);
+        if (i >= 0) bundles.splice(i, 1);
+        restockQueue.push(b.type);
+      }
+      if (!T.failedNow) T.shipped++;
+      T.cargo = [];
+      T.state = "away";
+      T.timer = 1.2;
+      // следующая машина и её заказ
+      T.spec = pickSpec(T.spec);
+      T.order = makeOrder(T.spec);
+    }
+  } else if (T.state === "away") {
+    T.timer -= dt;
+    if (T.timer <= 0) {
+      if (bayClearOfBundles() && bayClearOfCrane()) { T.state = "arriving"; T.x = W + 6; }
+      else if (message.time <= 0) say("CLEAR THE TRUCK BAY", C.yellow, 1.2);
+    }
+  } else if (T.state === "arriving") {
+    const home = truckHome(T.spec);
+    T.x -= Math.max(18, (T.x - home) * 2.2) * dt;
+    if (T.x <= home) {
+      T.x = home;
+      T.state = "parked";
+      T.timeMax = Math.round(T.spec.time * game.diff.timeMul);
+      T.timeLeft = T.timeMax;
+      T.lastTick = 0;
+      T.mistakes = 0;
+      sfx.arrive();
+      say("NEW ORDER: " + T.spec.name + " " + T.order.length + " BUNDLES", C.cyan, 2.2);
+    }
+  }
+}
+
+// Склад пополняется теми же пачками, что уехали
+const restockQueue = [];
+let restockTimer = 0;
+function updateRestock(dt) {
+  if (!restockQueue.length) return;
+  restockTimer -= dt;
+  if (restockTimer > 0) return;
+  restockTimer = 0.5;
+  const type = restockQueue[0], t = BUNDLE_TYPES[type];
+  const probe = { x: HOME_X[type], y: -1000, w: t.w, h: t.h };
+  const sup = supportOf(probe, -1000);
+  const box = { x: probe.x, y: sup.top - t.h, w: t.w, h: t.h };
+  if (box.y < 70 || movingBoxes().some(m => overlap(m, box))) return; // место занято — ждём
+  restockQueue.shift();
+  const b = addBundle(type, probe.x, sup.top);
+  b.support = supportTag(sup.solid);
+  b.spawn = 1.0;
+}
+
+/* ---------- Логика ---------- */
+function update(dt) {
+  const locked = carry && carry.phase === "tighten"; // идёт натяжение строп
+  // если крюк уже зажат (например, в него въехал грузовик) — даём из этого выбраться
+  const stuck = craneCollides();
+  const blocked = () => !stuck && craneCollides();
+
+  // Тележка: разгон / торможение
+  const dir = locked ? 0 : (right() ? 1 : 0) - (left() ? 1 : 0);
+  const prevVx = crane.vx;
+  if (dir !== 0) {
+    crane.vx += dir * crane.accel * dt;
+  } else {
+    const f = crane.friction * dt;
+    crane.vx = Math.abs(crane.vx) <= f ? 0 : crane.vx - Math.sign(crane.vx) * f;
+  }
+  crane.vx = Math.max(-crane.maxSpeed, Math.min(crane.maxSpeed, crane.vx));
+  const x0 = crane.x;
+  crane.x += crane.vx * dt;
+  if (crane.x < crane.minX) { crane.x = crane.minX; crane.vx = 0; }
+  if (crane.x > crane.maxX) { crane.x = crane.maxX; crane.vx = 0; }
+  if (blocked()) { crane.x = x0; crane.vx = 0; }
+  const ax = (crane.vx - prevVx) / dt;
+  crane.moving = Math.abs(crane.vx) > 1;
+
+  // Лебёдка
+  const r0 = crane.rope;
+  if (locked) {
+    // крюк сам выбирает слабину строп, груз пока стоит
+    const d = Math.min(carry.left, crane.hoistSpeed * 0.6 * dt);
+    crane.rope -= d;
+    carry.left -= d;
+    crane.hoisting = -1;
+    if (carry.left <= 0.001) carry.phase = "hang";
+  } else {
+    const hoist = (down() ? 1 : 0) - (up() ? 1 : 0);
+    crane.hoisting = hoist;
+    crane.rope += hoist * crane.hoistSpeed * dt;
+    crane.rope = Math.max(crane.minRope, Math.min(crane.maxRope, crane.rope));
+    if (blocked()) {
+      // груз прижат боком к препятствию: ведём его вертикально вдоль стенки,
+      // сохраняя горизонтальный вынос, а не по дуге маятника
+      const a1 = crane.angle;
+      const s = Math.sin(a1) * r0 / crane.rope;
+      if (Math.abs(s) < 0.43) crane.angle = Math.asin(s);
+      if (blocked()) { crane.rope = r0; crane.angle = a1; crane.hoisting = 0; }
+    }
+  }
+
+  // Маятник: груз отстаёт при разгоне и качается после остановки
+  const a0 = crane.angle;
+  const L = crane.rope + 6 + (carry && carry.phase === "hang" ? SLING + carry.b.h / 2 : 0);
+  const G = 320;
+  const angAcc = -(G / L) * Math.sin(crane.angle) - (ax / L) * Math.cos(crane.angle) - game.diff.damping * crane.angVel;
+  crane.angVel += angAcc * dt;
+  crane.angle += crane.angVel * dt;
+  crane.angle = Math.max(-0.45, Math.min(0.45, crane.angle));
+  if (locked) { crane.angle *= 0.9; crane.angVel *= 0.9; }
+  if (blocked()) { crane.angle = a0; crane.angVel = -0.3 * crane.angVel; }
+
+  // Свободное падение отпущенных пачек
+  for (const b of bundles) {
+    if (!b.falling) continue;
+    const bottom0 = b.y + b.h;
+    b.vy += 420 * dt;
+    b.y += b.vy * dt;
+    const sup = supportOf(b, bottom0);
+    if (b.y + b.h >= sup.top) {
+      b.y = sup.top - b.h;
+      b.falling = false;
+      b.support = supportTag(sup.solid);
+      b.impact = b.vy;
+      b.landSeq = ++landCounter;
+      if (b.vy > DAMAGE_IMPACT) {
+        game.stats.damaged++;
+        fine(40, b.x + b.w / 2, b.y - 4, "DAMAGED");
+      } else if (b.vy > SOFT_IMPACT) {
+        fine(15, b.x + b.w / 2, b.y - 4, "ROUGH DROP");
+      }
+      if (b.vy > 25) {
+        sfx.land(b.vy);
+        shake = Math.min(0.35, b.vy / 500);
+        puff(b.x + 2, sup.top - 1, 4);
+        puff(b.x + b.w - 2, sup.top - 1, 4);
+      }
+      b.vy = 0;
+      judgeLanding(b);
+    }
+  }
+
+  updateTruck(dt);
+  updateRestock(dt);
+
+  // Эффекты
+  for (let i = dust.length - 1; i >= 0; i--) {
+    const d = dust[i];
+    d.life -= dt; d.x += d.vx * dt; d.y += d.vy * dt; d.vy += 40 * dt;
+    if (d.life <= 0) dust.splice(i, 1);
+  }
+  for (const b of bundles) if (b.spawn > 0) b.spawn = Math.max(0, b.spawn - dt);
+  if (shake > 0) shake = Math.max(0, shake - dt);
+  if (message.time > 0) message.time -= dt;
+}
+
+function hookPos() {
+  const ox = crane.x + ROPE_DX, oy = RUNWAY_BOTTOM;
+  return {
+    ox, oy,
+    x: ox + Math.sin(crane.angle) * crane.rope,
+    y: oy + Math.cos(crane.angle) * crane.rope,
+  };
+}
+
+/* ---------- Отрисовка декораций ---------- */
+
+// Горизонтальная клёпаная балка-ферма
+function girderH(x, y, w) {
+  for (let i = 0; i < w; i++) {
+    const X = x + i;
+    px(X, y, 1, 1, C.pink);
+    px(X, y + 1, 1, 1, C.red);
+    px(X, y + 5, 1, 1, C.red);
+    px(X, y + 6, 1, 1, C.dred);
+    for (let r = 2; r <= 4; r++) {
+      if ((i + r) % 6 === 0 || (i - r + 600) % 6 === 0) px(X, y + r, 1, 1, C.red);
+    }
+    if (i % 12 === 3) { px(X, y + 1, 1, 1, C.lyellow); px(X, y + 5, 1, 1, C.lyellow); }
+  }
+}
+
+// Вертикальная колонна-ферма
+function girderV(x, y, h) {
+  for (let j = 0; j < h; j++) {
+    const Y = y + j;
+    px(x, Y, 1, 1, C.pink);
+    px(x + 1, Y, 1, 1, C.red);
+    px(x + 5, Y, 1, 1, C.red);
+    px(x + 6, Y, 1, 1, C.dred);
+    for (let c = 2; c <= 4; c++) {
+      if ((j + c) % 6 === 0 || (j - c + 600) % 6 === 0) px(x + c, Y, 1, 1, C.red);
+    }
+  }
+}
+
+function ladder(x, y, h) {
+  for (let j = 0; j < h; j++) {
+    px(x, y + j, 1, 1, C.cyan);
+    px(x + 6, y + j, 1, 1, C.cyan);
+    if (j % 4 === 1) px(x + 1, y + j, 5, 1, C.cyan);
+  }
+}
+
+// Окна цеха с ночным небом
+const STARS = [];
+for (let i = 0; i < 26; i++) STARS.push([Math.random(), Math.random(), Math.random()]);
+function windows(t) {
+  const wins = [[36, 58], [116, 58], [196, 58]];
+  for (let n = 0; n < wins.length; n++) {
+    const [wx, wy] = wins[n], ww = 52, wh = 46;
+    px(wx - 2, wy - 2, ww + 4, wh + 4, C.dblue);
+    px(wx, wy, ww, wh, C.navy);
+    // звёзды
+    for (let i = 0; i < STARS.length; i++) {
+      const [sx, sy, ph] = STARS[i];
+      if ((i + n) % 3) continue;
+      const tw = Math.sin(t * 2 + ph * 10) > -0.3;
+      if (tw) px(wx + 2 + sx * (ww - 4), wy + 2 + sy * (wh - 4), 1, 1, i % 4 ? C.lgray : C.white);
+    }
+    if (n === 2) { disc(wx + 38, wy + 12, 5, C.lyellow); disc(wx + 40, wy + 10, 4, C.navy); }
+    // переплёт
+    px(wx + ww / 2 - 1, wy, 2, wh, C.dblue);
+    px(wx, wy + wh / 2 - 1, ww, 2, C.dblue);
+    px(wx + ww / 4, wy, 1, wh, C.dblue);
+    px(wx + (ww * 3) / 4, wy, 1, wh, C.dblue);
+  }
+}
+
+// Пачка труб: пирамида 3+2 на прокладках
+function drawPipes(x, y, w, h) {
+  const bottom = y + h;
+  const cy0 = bottom - 3 - 5;
+  const rows = [[3, 0], [2, 4.5]];
+  for (let row = 0; row < rows.length; row++) {
+    const [n, off] = rows[row];
+    for (let i = 0; i < n; i++) {
+      const cx = Math.round(x + 5 + off + i * 9), cy = cy0 - row * 7;
+      disc(cx, cy, 4, C.lgray);
+      px(cx - 2, cy - 3, 2, 1, C.white);
+      disc(cx, cy, 2, C.dgray);
+      px(cx, cy, 1, 1, C.black);
+    }
+  }
+  px(x + 13, y + 3, 2, h - 6, C.blue); // обвязка
+  skid(x, bottom, w);
+}
+
+// Пачка двутавров: две балки, торец справа
+function drawBeams(x, y, w, h) {
+  const bottom = y + h, bw = w - 3;
+  for (let k = 0; k < 2; k++) {
+    const by = bottom - 3 - 5 - k * 6;
+    px(x, by, bw, 5, C.gray);
+    px(x, by, bw, 1, C.lgray);
+    px(x, by + 2, bw, 1, C.dgray);
+    px(x, by + 4, bw, 1, C.dgray);
+    px(x + bw, by, 3, 1, C.lgray);
+    px(x + bw + 1, by, 1, 5, C.lgray);
+    px(x + bw, by + 4, 3, 1, C.lgray);
+    if (k === 0) { px(x + 6, by - 1, 4, 1, C.brown); px(x + bw - 10, by - 1, 4, 1, C.brown); }
+  }
+  skid(x, bottom, w);
+}
+
+// Пачка листов, стянутая лентами
+function drawSheets(x, y, w, h) {
+  const bottom = y + h;
+  for (let k = 0; k < 6; k++) px(x, bottom - 3 - 2 * (k + 1), w, 2, k % 2 ? C.lgray : C.gray);
+  px(x, y, w, 1, C.white);
+  px(x + 7, y, 2, h - 3, C.blue);
+  px(x + w - 9, y, 2, h - 3, C.blue);
+  skid(x, bottom, w);
+}
+
+// Связка арматуры
+function drawRebar(x, y, w, h) {
+  const bottom = y + h;
+  for (let k = 0; k < 2; k++) {
+    const by = bottom - 3 - 5 * (k + 1);
+    for (let i = 0; i < w; i++) px(x + i, by, 1, 4, (i + k) % 3 === 0 ? C.dbrown : C.orange);
+    px(x, by + 1, w, 1, C.brown);
+  }
+  px(x + 5, y, 2, h - 3, C.yellow);
+  px(x + w - 7, y, 2, h - 3, C.yellow);
+  skid(x, bottom, w);
+}
+
+const BUNDLE_DRAW = { pipes: drawPipes, beams: drawBeams, sheets: drawSheets, rebar: drawRebar };
+
+// Пачка целиком: тело + строповочная петля по центру
+function drawBundle(b, x, y, loopColor) {
+  x = Math.round(x); y = Math.round(y);
+  BUNDLE_DRAW[b.type](x, y, b.w, b.h);
+  if (loopColor) {
+    const cx = x + Math.floor(b.w / 2);
+    px(cx - 2, y - 3, 5, 1, loopColor);
+    px(cx - 2, y - 2, 1, 2, loopColor);
+    px(cx + 2, y - 2, 1, 2, loopColor);
+  }
+}
+
+function skid(x, y, w) {
+  px(x, y - 3, w, 3, C.brown);
+  px(x, y - 3, w, 1, C.yellow);
+  for (let i = 4; i < w - 2; i += 10) px(x + i, y - 2, 4, 2, C.dbrown);
+}
+
+// Бочка с огнём в углу цеха
+function fireDrum(x, y, t) {
+  px(x, y - 14, 12, 14, C.blue);
+  px(x, y - 14, 12, 1, C.cyan);
+  px(x, y - 10, 12, 1, C.cyan);
+  px(x, y - 4, 12, 1, C.cyan);
+  px(x + 1, y - 13, 2, 12, C.cyan);
+  const f = Math.floor(t * 8) % 3;
+  const flames = [
+    ["..y..y..y...", ".yoy.yoyoy..", "yoroyorroyo.", "orrrrrrrrro."],
+    ["...y..y.....", "..yoy.yoy.y.", ".yorroyoryo.", "orrrrrrrrrro"],
+    [".y....y..y..", "yoy..yoyyoy.", "yoroyorrroy.", "orrrrrrrrrro"],
+  ];
+  sprite(flames[f], x, y - 18, { y: C.yellow, o: C.orange, r: C.red });
+}
+
+// Грузовик (кабина справа, кузов слева); размеры и цвет — по модели
+function truck(x, y, spec, t = 0) {
+  const L = spec.bed;
+  // рама
+  px(x, y - 12, L + 32, 3, C.dgray);
+  // кузов-платформа
+  px(x, y - 16, L, 1, C.yellow);           // настил кузова
+  px(x, y - 15, L, 5, spec.dark);          // боковина, на ней имя водителя
+  // стойки и низкие борта (дальний борт — груз стоит перед ними)
+  for (let i = 0; i <= L - 2; i += 16) px(x + i, y - 26, 2, 10, C.gray);
+  px(x + L - 2, y - 26, 2, 10, C.gray);
+  px(x, y - 20, L, 1, C.gray);
+  // кабина
+  const cx = x + L + 2;
+  px(cx, y - 36, 26, 24, spec.body);
+  px(cx, y - 36, 26, 1, spec.hi);
+  px(cx + 26, y - 26, 4, 14, spec.body);  // капот
+  px(cx + 26, y - 26, 4, 1, spec.hi);
+  px(cx + 3, y - 35, 22, 15, spec.dark);  // рамка большого окна
+  px(cx + 4, y - 34, 20, 13, C.cyan);     // стекло
+  driver(cx + 4, y - 34, t);              // Витя
+  px(cx + 22, y - 33, 1, 3, C.white);     // блик на стекле
+  px(cx + 2, y - 20, 22, 1, spec.dark);   // дверь
+  px(cx + 18, y - 18, 3, 1, C.lgray);
+  px(cx + 28, y - 18, 2, 3, C.yellow);    // фара
+  px(cx + 25, y - 12, 6, 3, C.lgray);     // бампер
+  px(cx - 2, y - 40, 2, 28, C.gray);      // выхлопная труба
+  px(cx - 2, y - 41, 2, 1, C.dgray);
+  // колёса
+  const wheels = [cx + 16];
+  for (let k = 0; k < spec.axles; k++) wheels.push(x + 12 + k * 16);
+  for (const wx of wheels) {
+    disc(wx, y - 6, 6, C.black);
+    disc(wx, y - 6, 5, C.dgray);
+    disc(wx, y - 6, 2, C.lgray);
+    px(wx, y - 6, 1, 1, C.black);
+    // спицы крутятся, когда машина едет
+    const a = -x / 5;
+    px(wx + Math.round(Math.cos(a) * 4), y - 6 + Math.round(Math.sin(a) * 4), 1, 1, C.lgray);
+    px(wx - Math.round(Math.cos(a) * 4), y - 6 - Math.round(Math.sin(a) * 4), 1, 1, C.lgray);
+  }
+  // надпись по борту — поверх колёс, чтобы читалась целиком
+  text(DRIVER_NAME, x + Math.floor((L - textWidth(DRIVER_NAME)) / 2), y - 15, C.white);
+}
+const DRIVER_NAME = "ВИТЯ";
+
+/* ---------- Витя — водитель с глазами навыкате ---------- */
+const VITYA = [
+  "......HHHHHHHH......",
+  ".....HHHHHHHHHH.....",
+  "..OOOOOOHHHHOOOOOO..",
+  ".OWWWWWWOSSOWWWWWWO.",
+  ".OWWWWWWOSSOWWWWWWO.",
+  ".OWWWWWWOSSOWWWWWWO.",
+  ".OWWWWWWOSSOWWWWWWO.",
+  "..OOOOOOSNNSOOOOOO..",
+  "...SSSSSSNNSSSSSS...",
+  "...SMMMMMMMMMMMMS...",
+  "....SSSSSRRSSSSS....",
+  ".....SSSSSSSSSS.....",
+  "TBTBTBTBTBTBTBTBTBTB",
+];
+const VITYA_MAP = { H: C.dbrown, O: C.black, W: C.white, S: C.skin, N: C.pink, M: C.dbrown,
+                    R: C.dred, T: C.white, B: C.blue };
+// белки глаз 6x4: левый верхний угол в спрайте. Глаза шире головы — навыкате
+const VITYA_EYES = [[2, 3], [12, 3]];
+function driver(x, y, t) {
+  sprite(VITYA, x, y, VITYA_MAP);
+  // куда смотреть: на крюк
+  const h = hookPos();
+  const ex = x + 10, ey = y + 5;
+  const dx = h.x < ex - 12 ? -1 : h.x > ex + 12 ? 1 : 0;
+  const dy = h.y + HOOK_H < ey - 8 ? -1 : h.y + HOOK_H > ey + 8 ? 1 : 0;
+  const scared = shake > 0;
+  const blink = !scared && (t % 4.3) < 0.13;
+  for (const [ox, oy] of VITYA_EYES) {
+    if (blink) {
+      px(x + ox, y + oy, 6, 4, C.skin);          // веки
+      px(x + ox, y + oy + 2, 6, 1, C.black);
+    } else if (scared) {
+      px(x + ox + 2, y + oy + 1, 2, 2, C.white);
+      px(x + ox + 3, y + oy + 2, 1, 1, C.black); // зрачок в точку
+    } else {
+      px(x + ox + 2 + dx * 2, y + oy + 1 + dy, 2, 2, C.black);
+    }
+  }
+  if (scared) px(x + 8, y + 10, 4, 1, C.black);   // рот открыт от ужаса
+}
+
+// Фирменная вывеска на стене цеха
+const COMPANY = "БЕЛСТАЛЬИМПОРТ", SITE = "MIRSTALLY.BY";
+function wallSign() {
+  const tw = bigTextWidth(COMPANY);
+  const w = tw + 16, h = 20, x = Math.round((W - w) / 2), y = RUNWAY_BOTTOM + 3;
+  // кронштейны
+  px(x + 8, RUNWAY_BOTTOM, 2, 3, C.dgray);
+  px(x + w - 10, RUNWAY_BOTTOM, 2, 3, C.dgray);
+  // щит
+  px(x, y, w, h, C.dred);
+  px(x, y, w, 1, C.red);
+  px(x, y + h - 1, w, 1, C.black);
+  px(x + 1, y + 1, w - 2, h - 2, C.dred);
+  for (const [rx, ry] of [[x + 2, y + 2], [x + w - 3, y + 2], [x + 2, y + h - 3], [x + w - 3, y + h - 3]]) {
+    px(rx, ry, 1, 1, C.pink);   // заклёпки
+  }
+  bigText(COMPANY, x + 8, y + 3, C.yellow, C.black);
+  text(SITE, Math.round((W - textWidth(SITE)) / 2), y + 13, C.lyellow);
+}
+
+// Иконки металла для накладной (10x5)
+const METAL_ICONS = {
+  pipes:  ["..LLL..", "..LDL..", "..LLL..", "LLL.LLL", "LDL.LDL", "LLL.LLL"],
+  beams:  ["LLLLLLLLLL", "DDDDDDDDDD", "LLLLLLLLLL", "DDDDDDDDDD", "LLLLLLLLLL"],
+  sheets: ["WWWWWWWWWW", "GGBGGGGBGG", "LLBLLLLBLL", "GGBGGGGBGG", "LLBLLLLBLL"],
+  rebar:  ["OONOOYNOON", "OONOOYNOON", "NNNNNYNNNN", "OONOOYNOON", "OONOOYNOON"],
+};
+const ICON_MAP = { L: C.lgray, D: C.dgray, G: C.gray, W: C.white, B: C.blue, O: C.orange, N: C.dbrown, Y: C.yellow };
+const ICON_DIM = { L: C.dgray, D: C.black, G: C.dgray, W: C.gray, B: C.dblue, O: C.dbrown, N: C.black, Y: C.dbrown };
+
+// Пунктирная рамка зоны погрузки и табличка-накладная с таймером
+function loadZone(t) {
+  const T = truckObj;
+  if (T.state !== "parked" && T.state !== "ready") return;
+  const L = T.spec.bed;
+  const x = Math.round(T.x), y = TRUCK_BED_TOP - STACK_LIMIT, h = STACK_LIMIT;
+  const blink = Math.floor(t * 4) % 2 === 0;
+  const st = truckLoad();
+  const col = T.state === "ready" ? C.yellow : carry ? (blink ? C.green : C.dgreen) : C.dgreen;
+  for (let i = 0; i < L; i += 3) px(x + i, y, 2, 1, col);
+  for (let j = 0; j < h; j += 3) { px(x, y + j, 1, 2, col); px(x + L - 1, y + j, 1, 2, col); }
+
+  // накладная
+  const bx = x, by = y - 21, bw = L, bh = 18;
+  px(bx, by, bw, bh, C.navy);
+  px(bx, by, bw, 1, C.dblue); px(bx, by + bh - 1, bw, 1, C.dblue);
+  px(bx, by, 1, bh, C.dblue); px(bx + bw - 1, by, 1, bh, C.dblue);
+  // подвес таблички
+  px(bx + 4, by - 3, 1, 3, C.gray); px(bx + bw - 5, by - 3, 1, 3, C.gray);
+
+  // иконки заказа: выполненные — с галочкой
+  const doneByType = {};
+  for (const tp of Object.keys(orderCounts())) doneByType[tp] = orderCounts()[tp] - (st.left[tp] || 0);
+  const carriedType = carry ? carry.b.type : null;
+  T.order.forEach((tp, i) => {
+    const ix = bx + 3 + i * 12, iy = by + 3;
+    const done = doneByType[tp] > 0;
+    if (done) doneByType[tp]--;
+    if (!done && carriedType === tp && (st.left[tp] || 0) > 0 && blink) {
+      px(ix - 1, iy - 1, 12, 7, C.white);      // эту пачку ты сейчас и несёшь
+      px(ix, iy, 10, 5, C.navy);
+    }
+    sprite(METAL_ICONS[tp], ix, iy, done ? ICON_DIM : ICON_MAP);
+    if (done) sprite(["....X", "...X.", "X.X..", ".X..."], ix + 3, iy, { X: C.green });
+  });
+
+  // таймер
+  if (T.state === "ready") {
+    text("DONE!", bx + bw - textWidth("DONE!") - 3, by + 11, C.yellow);
+  } else {
+    const frac = Math.max(0, T.timeLeft / T.timeMax);
+    const sec = Math.ceil(T.timeLeft);
+    const barW = bw - 17;
+    const urgent = sec <= 10;
+    const barCol = urgent ? (blink ? C.red : C.pink) : frac > 0.5 ? C.green : C.yellow;
+    px(bx + 3, by + 12, barW, 3, C.black);
+    px(bx + 3, by + 12, Math.round(barW * frac), 3, barCol);
+    const s = String(Math.max(0, sec)).padStart(2, "0");
+    text(s, bx + bw - textWidth(s) - 3, by + 11, urgent ? C.red : C.white);
+  }
+}
+
+// Галочка / крестик над пачками в кузове
+function loadMarks(t) {
+  if (truckObj.state !== "parked" && truckObj.state !== "ready") return;
+  const blink = Math.floor(t * 5) % 2 === 0;
+  const st = truckLoad();
+  for (const b of st.bad) {
+    const mx = Math.round(b.x + b.w - 7), my = Math.round(b.y - 6);
+    sprite(["X...X", ".X.X.", "..X..", ".X.X.", "X...X"], mx, my, { X: blink ? C.red : C.white });
+  }
+  for (const b of st.good) {
+    const mx = Math.round(b.x + b.w - 7), my = Math.round(b.y - 6);
+    sprite(["....X", "...X.", "X.X..", ".X..."], mx, my + 1, { X: C.green });
+  }
+}
+
+/* ---------- Кран ---------- */
+const OPERATOR = [
+  "..RRRR..",
+  ".RRRRRRR",
+  "RRRRR...",
+  "..SSKS..",
+  ".SSSSSS.",
+  "..MMMM..",
+  "..SSSS..",
+  ".BBBBBB.",
+  "BBYBBYBB",
+  "BBBBBBBB",
+];
+const OP_MAP = { R: C.red, S: C.skin, K: C.black, M: C.dbrown, B: C.blue, Y: C.yellow };
+
+function trolley(t) {
+  const x = Math.round(crane.x);
+  const top = RUNWAY_Y - 10;
+  // колёса на балке
+  for (const wx of [x - 9, x + 7]) {
+    disc(wx, RUNWAY_Y - 2, 2, C.dgray);
+    px(wx, RUNWAY_Y - 2, 1, 1, C.lgray);
+  }
+  // корпус тележки
+  px(x - 12, top, 24, 7, C.yellow);
+  px(x - 12, top, 24, 1, C.lyellow);
+  for (let i = 0; i < 24; i += 4) px(x - 12 + i, top + 5, 2, 2, C.black); // полосы опасности
+  px(x - 12, top + 5, 24, 1, C.yellow);
+  // барабан лебёдки
+  px(x - 9, top + 1, 9, 4, C.gray);
+  px(x - 9, top + 1, 9, 1, C.lgray);
+  const rot = crane.hoisting !== 0 ? Math.floor(t * 12) % 3 : 0;
+  for (let i = rot; i < 9; i += 3) px(x - 9 + i, top + 2, 1, 3, C.dgray);
+  // мотор
+  px(x + 2, top + 1, 8, 4, C.dred);
+  px(x + 3, top + 2, 1, 2, C.red);
+  // мигалка
+  const blink = (crane.moving || crane.hoisting) && Math.floor(t * 6) % 2 === 0;
+  px(x + 5, top - 1, 3, 1, blink ? C.orange : C.dred);
+  if (blink) px(x + 6, top - 1, 1, 1, C.yellow);
+}
+
+function cab(t) {
+  const x = Math.round(crane.x);
+  const cx = x + 1, cy = RUNWAY_BOTTOM + 2;
+  // подвеска кабины
+  px(cx + 6, RUNWAY_BOTTOM, 2, 2, C.dgray);
+  // корпус
+  px(cx, cy, 16, 17, C.yellow);
+  px(cx, cy, 16, 1, C.lyellow);
+  px(cx + 1, cy + 2, 14, 11, C.black);   // окно
+  px(cx, cy + 16, 16, 1, C.brown);
+  // оператор
+  const facing = crane.vx < -1 ? true : false;
+  sprite(OPERATOR, cx + 4, cy + 3, OP_MAP, facing);
+  // рычаги: качаются при работе
+  const leverX = crane.vx > 1 ? 1 : crane.vx < -1 ? -1 : 0;
+  const leverY = crane.hoisting;
+  px(cx + 3 + leverX, cy + 10 + leverY, 1, 3 - leverY, C.lgray);
+  px(cx + 3 + leverX, cy + 9 + leverY, 1, 1, C.red);
+  px(cx + 13, cy + 10, 1, 3, C.lgray);
+  px(cx + 13, cy + 9, 1, 1, C.green);
+  // блик на стекле
+  px(cx + 13, cy + 3, 1, 3, C.cyan);
+}
+
+function hookAssembly() {
+  const h = hookPos();
+  // трос — двойная ветка полиспаста
+  line(h.ox - 1, h.oy, h.x - 2, h.y, C.lgray);
+  line(h.ox + 1, h.oy, h.x + 2, h.y, C.gray);
+  const bx = Math.round(h.x), by = Math.round(h.y);
+  // обойма
+  px(bx - 4, by, 9, 6, C.yellow);
+  px(bx - 4, by, 9, 1, C.lyellow);
+  px(bx - 4, by + 2, 2, 2, C.black);
+  px(bx, by + 2, 2, 2, C.black);
+  px(bx + 4, by + 2, 1, 2, C.black);
+  disc(bx, by + 3, 1, C.gray);
+  // крюк
+  sprite([
+    "..XX..",
+    "..XX..",
+    "..XX..",
+    "...XX.",
+    "X...XX",
+    "XX..XX",
+    ".XXXX.",
+  ], bx - 3, by + 6, { X: C.lgray });
+  px(bx - 3, by + 10, 1, 1, C.white);
+}
+
+// Груз на крюке: стропы от зева крюка к углам пачки
+function carriedLoad() {
+  if (!carry) return;
+  const h = hookPos();
+  const b = carry.b;
+  const tipX = Math.round(h.x), tipY = Math.round(h.y + HOOK_H - 2);
+  let lx, ly;
+  if (carry.phase === "hang") {
+    lx = Math.round(h.x + carry.dx - b.w / 2);
+    ly = Math.round(h.y + HOOK_H + SLING);
+  } else {
+    lx = b.x; ly = Math.round(b.y); // ещё стоит, стропы натягиваются
+  }
+  drawBundle(b, lx, ly, null);
+  line(tipX, tipY, lx + 3, ly, C.yellow);
+  line(tipX, tipY, lx + b.w - 4, ly, C.yellow);
+}
+
+function drawDust() {
+  for (const d of dust) {
+    if (d.smoke) px(d.x, d.y, 2, 2, d.life > 0.3 ? C.gray : C.dgray);
+    else px(d.x, d.y, 1, 1, d.life > 0.25 ? C.lgray : C.gray);
+  }
+}
+
+/* ---------- Экономика ---------- */
+const DAMAGE_IMPACT = 220;    // удар сильнее — пачка повреждена
+const PRICE = { beams: 150, pipes: 120, sheets: 100, rebar: 80 };
+const popups = [];
+
+function popup(x, y, txt, color, delay = 0) {
+  popups.push({ x, y, txt, color, life: 1.6 + delay, delay });
+}
+function fine(amount, x, y, label) {
+  if (game.mode !== "play") return;
+  const a = Math.round(amount * game.diff.fineMul);
+  game.money -= a;
+  game.stats.fines += a;
+  sfx.fine();
+  popup(x, y, "-$" + a, C.red);
+  if (label) popup(x, y + 7, label, C.pink, 0.1);
+}
+// Выплата за отправленную машину + бонусы
+function payOrder(cargo) {
+  const T = truckObj, d = game.diff;
+  const pay = Math.round(cargo.reduce((s, b) => s + PRICE[b.type], 0) * d.payMul);
+  const timeBonus = Math.round(Math.max(0, T.timeLeft) * 2 * d.payMul);
+  const clean = T.mistakes === 0 ? Math.round(50 * d.payMul) : 0;
+  game.streak++;
+  const streakBonus = game.streak >= 2 ? Math.round(Math.min(100, 25 * (game.streak - 1)) * d.payMul) : 0;
+  const bonus = timeBonus + clean + streakBonus;
+  game.money += pay + bonus;
+  game.stats.payouts += pay;
+  game.stats.bonuses += bonus;
+  game.stats.orders++;
+  game.stats.bundles += cargo.length;
+  game.score += Math.round((cargo.length * 50 + 200 + Math.max(0, T.timeLeft) * 5 +
+                            (clean ? 100 : 0) + Math.max(0, game.streak - 1) * 50) * d.payMul);
+  const cx = T.x + T.spec.bed / 2, cy = TRUCK_BED_TOP - 58;
+  popup(cx, cy, "+$" + pay, C.green);
+  let k = 1;
+  if (timeBonus) popup(cx, cy + 7 * k, "TIME +$" + timeBonus, C.yellow, 0.15 * k++);
+  if (clean)     popup(cx, cy + 7 * k, "CLEAN +$" + clean, C.cyan, 0.15 * k++);
+  if (streakBonus) popup(cx, cy + 7 * k, "STREAK X" + game.streak + " +$" + streakBonus, C.pink, 0.15 * k++);
+  sfx.cash();
+  say("ORDER PAID $" + (pay + bonus), C.green, 2.2);
+}
+function updatePopups(dt) {
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i];
+    p.life -= dt;
+    if (p.delay > 0) p.delay -= dt;
+    if (p.life <= 0) popups.splice(i, 1);
+  }
+}
+function drawPopups(t) {
+  for (const p of popups) {
+    if (p.delay > 0) continue;
+    if (p.life < 0.35 && Math.floor(t * 12) % 2) continue;
+    const rise = (1.6 - p.life) * 10;
+    const x = Math.round(Math.min(W - 4 - textWidth(p.txt), Math.max(4, p.x - textWidth(p.txt) / 2)));
+    const y = Math.round(p.y - rise);
+    px(x - 1, y - 1, textWidth(p.txt) + 2, 7, C.black);
+    text(p.txt, x, y, p.color);
+  }
+}
+
+/* ---------- Смена: старт, конец, рекорды ---------- */
+function loadBest(diff) {
+  try { return parseInt(localStorage.getItem("steelcrane.best." + diff.name), 10) || 0; } catch (e) { return 0; }
+}
+function saveBest(diff, money) {
+  try { localStorage.setItem("steelcrane.best." + diff.name, String(money)); } catch (e) { /* без сохранения */ }
+}
+
+function resetWorld() {
+  bundles.length = 0;
+  initStock();
+  for (const b of bundles) b.support = supportTag(supportOf(b, b.y + b.h).solid);
+  Object.assign(crane, { x: 70, vx: 0, rope: 40, angle: 0, angVel: 0, moving: false, hoisting: 0 });
+  carry = null;
+  const sp = pickSpec(null);
+  const tmax = Math.round(sp.time * game.diff.timeMul);
+  Object.assign(truckObj, {
+    spec: sp, x: truckHome(sp), vx: 0, state: "parked", timer: 0, cargo: [],
+    order: makeOrder(sp), timeMax: tmax, timeLeft: tmax, lastTick: 0, failedNow: false,
+    shipped: 0, failed: 0, mistakes: 0,
+  });
+  restockQueue.length = 0;
+  restockTimer = 0;
+  dust.length = 0;
+  popups.length = 0;
+  landCounter = 0;
+  shake = 0;
+  message.time = 0;
+}
+
+function startShift() {
+  game.diff = DIFFICULTIES[game.diffIndex];
+  resetWorld();
+  Object.assign(game, {
+    mode: "play", shiftLeft: game.diff.shift, score: 0, money: 0, streak: 0,
+    stats: newStats(), grade: "", newRecord: false, warned30: false,
+  });
+  game.best = loadBest(game.diff);
+  sfx.start();
+  say("SHIFT START! " + game.diff.name, C.yellow, 2.2);
+}
+
+function gradeFor(money) {
+  const k = game.diff.payMul * game.diff.shift / 240;
+  if (money >= 2000 * k) return "S";
+  if (money >= 1400 * k) return "A";
+  if (money >= 900 * k) return "B";
+  if (money >= 400 * k) return "C";
+  return "D";
+}
+
+function endShift() {
+  // собранный, но не успевший уехать заказ всё равно оплачивается
+  if (truckObj.state === "ready") {
+    const st = truckLoad();
+    payOrder(st.good);
+    truckObj.shipped++;
+  }
+  game.mode = "over";
+  game.overAt = performance.now();
+  game.grade = gradeFor(game.money);
+  game.best = loadBest(game.diff);
+  game.newRecord = game.money > game.best && game.money > 0;
+  if (game.newRecord) { saveBest(game.diff, game.money); game.best = game.money; }
+  for (const k in keys) keys[k] = false;
+  sfx.over();
+}
+
+/* ---------- Ввод по режимам ---------- */
+function handlePresses() {
+  while (pressQueue.length) {
+    const k = pressQueue.shift();
+    const isOk = k === "Enter" || k === "NumpadEnter" || k === "Space";
+    if (game.mode === "menu") {
+      if (k === "ArrowUp" || k === "KeyW") { game.diffIndex = (game.diffIndex + 2) % 3; sfx.move(); }
+      else if (k === "ArrowDown" || k === "KeyS") { game.diffIndex = (game.diffIndex + 1) % 3; sfx.move(); }
+      else if (isOk) startShift();
+    } else if (game.mode === "play") {
+      if (k === "Space") pressSpace();
+      else if (k === "KeyP" || k === "Escape") { game.mode = "paused"; for (const q in keys) keys[q] = false; }
+    } else if (game.mode === "paused") {
+      if (k === "KeyP" || isOk) game.mode = "play";
+      else if (k === "Escape") { game.mode = "menu"; resetWorld(); }
+    } else if (game.mode === "over") {
+      if (performance.now() - game.overAt < 1200) continue;   // чтобы не проскочить табло случайно
+      if (isOk) startShift();
+      else if (k === "Escape") { game.mode = "menu"; resetWorld(); }
+    }
+  }
+}
+
+/* ---------- HUD ---------- */
+function fmtMoney(m) { return (m < 0 ? "-$" : "$") + Math.abs(m); }
+function fmtClock(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+}
+
+function hud(t) {
+  text("SCORE " + String(game.score).padStart(6, "0"), 6, 2, C.white);
+  text(fmtMoney(game.money), 6, 8, game.money < 0 ? C.red : C.yellow);
+
+  // часы смены
+  const clock = fmtClock(game.shiftLeft);
+  const urgent = game.shiftLeft <= 30;
+  const blink = Math.floor(t * 4) % 2 === 0;
+  const cw = textWidth(clock, 2);
+  text("SHIFT", W / 2 - cw / 2 - 23, 4, C.gray);
+  text(clock, Math.round(W / 2 - cw / 2), 1, urgent ? (blink ? C.red : C.white) : C.white, 2);
+  text(game.diff.name, Math.round(W / 2 + cw / 2 + 4), 4, C.gray);
+
+  const done = "DONE " + truckObj.shipped + " MISS " + truckObj.failed;
+  text(done, W - textWidth(done) - 6, 2, truckObj.failed ? C.pink : C.green);
+  const load = carry ? BUNDLE_TYPES[carry.b.type].name : "EMPTY";
+  const ls = "LOAD " + load;
+  text(ls, W - textWidth(ls) - 6, 8, carry ? C.green : C.gray);
+
+  // строка сообщений под полом
+  px(0, FLOOR_Y + 8, W, H - FLOOR_Y - 8, C.black);
+  if (message.time > 0 && (message.time > 0.4 || Math.floor(t * 10) % 2 === 0)) {
+    text(message.text, (W - textWidth(message.text)) / 2, FLOOR_Y + 9, message.color);
+  } else {
+    for (let i = 0; i < W; i += 3) px(i, FLOOR_Y + 11, 1, 1, C.dred);
+  }
+}
+
+/* ---------- Экраны: меню, пауза, итог смены ---------- */
+function dim(alpha) {
+  g.fillStyle = "rgba(0,0,0," + alpha + ")";
+  g.fillRect(0, 0, W, H);
+}
+function panel(x, y, w, h) {
+  px(x, y, w, h, C.navy);
+  px(x, y, w, 1, C.dblue); px(x, y + h - 1, w, 1, C.dblue);
+  px(x, y, 1, h, C.dblue); px(x + w - 1, y, 1, h, C.dblue);
+  px(x + 2, y + 2, w - 4, 1, C.blue); px(x + 2, y + h - 3, w - 4, 1, C.blue);
+}
+function centerText(str, y, color, size = 1) {
+  text(str, Math.round((W - textWidth(str, size)) / 2), y, color, size);
+}
+function row(label, value, y, color = C.white) {
+  text(label, 62, y, C.lgray);
+  text(value, 238 - textWidth(value), y, color);
+}
+
+function menuScreen(t) {
+  dim(0.55);
+  panel(36, 18, 228, 172);
+  centerText("STEEL CRANE", 28, C.red, 3);
+  centerText("8-BIT CRANE OPERATOR", 48, C.lgray);
+  const blink = Math.floor(t * 3) % 2 === 0;
+  DIFFICULTIES.forEach((d, i) => {
+    const y = 62 + i * 14;
+    const sel = i === game.diffIndex;
+    const x = 96;
+    if (sel && blink) text(">", x - 12, y, C.yellow, 2);
+    text(d.name, x, y, sel ? C.yellow : C.gray, 2);
+    const best = loadBest(d);
+    const bs = best ? "BEST " + fmtMoney(best) : "";
+    text(bs, 226 - textWidth(bs), y + 3, sel ? C.cyan : C.dgray);
+  });
+  centerText(DIFFICULTIES[game.diffIndex].desc, 106, C.cyan);
+  centerText("LOAD THE METAL FROM THE WAYBILL", 122, C.white);
+  centerText("LOWER GENTLY - DROPS ARE FINED", 130, C.white);
+  centerText("SHIP EACH TRUCK BEFORE ITS TIMER ENDS", 138, C.white);
+  centerText("ARROWS - CRANE   SPACE - HOOK   P - PAUSE", 154, C.gray);
+  centerText("UP/DOWN - DIFFICULTY", 162, C.gray);
+  if (blink) centerText("PRESS ENTER TO START", 175, C.yellow);
+}
+
+function pauseScreen(t) {
+  dim(0.6);
+  panel(80, 70, 140, 50);
+  centerText("PAUSED", 80, C.yellow, 2);
+  centerText("P - RESUME   ESC - MENU", 102, C.lgray);
+}
+
+function overScreen(t) {
+  dim(0.7);
+  panel(46, 12, 208, 178);
+  centerText("SHIFT OVER", 20, C.yellow, 2);
+  const s = game.stats;
+  let y = 38;
+  row("DIFFICULTY", game.diff.name, y, C.cyan); y += 8;
+  row("ORDERS DONE", String(truckObj.shipped), y, C.green); y += 8;
+  row("ORDERS MISSED", String(truckObj.failed), y, truckObj.failed ? C.red : C.white); y += 8;
+  row("BUNDLES SHIPPED", String(s.bundles), y); y += 8;
+  row("DAMAGED LOADS", String(s.damaged), y, s.damaged ? C.red : C.white); y += 11;
+  row("PAYOUTS", "+$" + s.payouts, y, C.green); y += 8;
+  row("BONUSES", "+$" + s.bonuses, y, C.yellow); y += 8;
+  row("FINES", "-$" + s.fines, y, s.fines ? C.red : C.white); y += 3;
+  px(62, y + 5, 176, 1, C.dblue); y += 8;
+  row("TOTAL", fmtMoney(game.money), y, game.money < 0 ? C.red : C.yellow); y += 8;
+  row("SCORE", String(game.score).padStart(6, "0"), y, C.white); y += 13;
+
+  const gradeCol = { S: C.yellow, A: C.green, B: C.cyan, C: C.white, D: C.red }[game.grade];
+  text("RATING", 62, y + 3, C.lgray);
+  text(game.grade, 238 - textWidth(game.grade, 3), y - 2, gradeCol, 3);
+  y += 20;
+  const blink = Math.floor(t * 3) % 2 === 0;
+  if (game.newRecord) { if (blink) centerText("NEW RECORD!", y, C.yellow); }
+  else centerText("BEST " + fmtMoney(game.best), y, C.gray);
+  y += 12;
+  if (performance.now() - game.overAt > 1200) {
+    centerText("ENTER - NEW SHIFT   ESC - MENU", y, blink ? C.white : C.lgray);
+  }
+}
+
+/* ---------- Кадр ---------- */
+function render(t) {
+  px(0, 0, W, H, C.black);
+  windows(t);
+  wallSign();
+
+  // колонны, лестница
+  girderV(COL_L, RUNWAY_Y, FLOOR_Y - RUNWAY_Y);
+  ladder(COL_L + 9, RUNWAY_BOTTOM + 1, FLOOR_Y - RUNWAY_BOTTOM - 1);
+
+  fireDrum(158, FLOOR_Y, t);
+  truck(Math.round(truckObj.x), FLOOR_Y, truckObj.spec, t);
+  if (game.mode !== "menu") loadZone(t);
+
+  // пачки металла; петля под крюком подсвечивается
+  const target = bundleUnderHook();
+  const blinkOn = Math.floor(t * 6) % 2 === 0;
+  for (const b of bundles) {
+    if (carry && carry.b === b) continue;
+    if (b.spawn > 0 && Math.floor(t * 12) % 2 === 0) continue; // новая пачка мигает
+    let loop = C.yellow;
+    if (b === target) loop = canGrab(b) ? (blinkOn ? C.green : C.white) : C.pink;
+    drawBundle(b, b.x, b.y, loop);
+  }
+  if (game.mode !== "menu") loadMarks(t);
+  // правая колонна поверх — грузовик уезжает за неё, как в ворота
+  girderV(COL_R, RUNWAY_Y, FLOOR_Y - RUNWAY_Y);
+
+  // пол
+  girderH(0, FLOOR_Y, W);
+
+  // кран
+  trolley(t);
+  girderH(COL_L, RUNWAY_Y, COL_R - COL_L + COL_W);
+  carriedLoad();
+  hookAssembly();
+  cab(t);
+
+  drawDust();
+  drawPopups(t);
+
+  if (game.mode === "menu") menuScreen(t);
+  else {
+    hud(t);
+    if (game.mode === "paused") pauseScreen(t);
+    if (game.mode === "over") overScreen(t);
+  }
+
+  // тряска при ударе
+  const sx = shake > 0 ? Math.round((Math.random() - 0.5) * 4) * SCALE : 0;
+  const sy = shake > 0 ? Math.round((Math.random() - 0.5) * 4) * SCALE : 0;
+  out.fillStyle = "#000";
+  out.fillRect(0, 0, W * SCALE, H * SCALE);
+  out.drawImage(buf, sx, sy, W * SCALE, H * SCALE);
+}
+
+/* ---------- Игровой цикл ---------- */
+let last = performance.now();
+function frame(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  if (dt > 0.05) dt = 0.05;
+  handlePresses();
+  if (game.mode === "play") {
+    // подшаги для устойчивости маятника
+    const steps = 4;
+    for (let i = 0; i < steps; i++) update(dt / steps);
+    updatePopups(dt);
+    game.shiftLeft -= dt;
+    if (!game.warned30 && game.shiftLeft <= 30) {
+      game.warned30 = true;
+      say("LAST 30 SECONDS!", C.red, 2.2);
+      sfx.timeout();
+    }
+    if (game.shiftLeft <= 0) { game.shiftLeft = 0; endShift(); }
+  }
+  render(now / 1000);
+  requestAnimationFrame(frame);
+}
+resetWorld();
+requestAnimationFrame(frame);
+
+// для отладки и автотестов
+window.__crane = crane;
+window.__hookPos = hookPos;
+window.__bundles = bundles;
+window.__carry = () => carry;
+window.__truck = truckObj;
+window.__game = { TRUCK_SPECS, makeOrder, orderFits, STOCK, truckLoad, state: game, startShift, endShift };
+</script>
+</body>
+</html>
